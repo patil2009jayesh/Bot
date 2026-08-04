@@ -1,0 +1,32 @@
+{
+  "server": {
+    "host": "play.bananasmp.net",
+    "port": 25565,
+    "version": "1.20.1"
+  },
+  "auth": {
+    "username": "LootingV_XD",
+    "password": "GOAT123",
+    "loginCommand": "/login GOAT123",
+    "serverSwitchCommand": "/server lifesteal"
+  },
+  "farmingRegion": {
+    "min": {
+      "x": 30,
+      "y": 72,
+      "z": 26
+    },
+    "max": {
+      "x": 44,
+      "y": 73,
+      "z": 43
+    }
+  },
+  "farmSettings": {
+    "cropType": "wheat",
+    "sellCommand": "/sell all",
+    "minFreeSlotsBeforeSell": 5,
+    "reconnectIntervalMs": 30000,
+    "maxPathfindingNodes": 500
+  }
+}

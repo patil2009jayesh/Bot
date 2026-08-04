@@ -1,0 +1,14 @@
+{
+  "name": "lootingv-xd-bot",
+  "version": "1.0.0",
+  "description": "Ultra lightweight Minecraft auto-farm & auto-sell bot",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "mineflayer": "^4.20.1",
+    "mineflayer-auto-eat": "^4.0.0",
+    "mineflayer-pathfinder": "^2.4.5"
+  }
+}
