@@ -1,34 +1,17 @@
 /*
-Refactored OrderFiller module with control API + events.
-Exports: OrderFiller (EventEmitter)
-
-Events emitted:
-  'log' - (level, msg) general runtime logs (only for the local control UI; never sent to game server)
-  'status' - status updates like 'paused','running','idle'
-  'inventory' - object describing scanned inventory
-  'serverLog' - diagnostic logs related to game/server connection (not sent to in-game chat)
-  'error' - error objects
-
-Usage from control server:
-  const { OrderFiller } = require('./orderFiller');
-  const of = new OrderFiller();
-  of.on('log', (lvl,msg)=>console.log(lvl,msg));
-  await of.calibrateInteractively();
-  of.runLoop();
-  of.pause(); of.resume(); of.trashFill(); of.scanInventory();
-
-Note: This file replaces the previous CLI-only script and keeps backward-compatible CLI behavior.
+OrderFiller (Termux/Desktop adapter integrated)
+Uses controllerAdapters.selectAdapter() to choose Termux or Desktop input/screenshot methods.
+Keeps same event API: emits 'log','status','inventory','serverLog','error'
 */
 
 const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
-const screenshot = require('screenshot-desktop');
 const Jimp = require('jimp');
 const pixelmatch = require('pixelmatch');
 const { createWorker } = require('tesseract.js');
-const robot = require('robotjs');
 const prompt = require('prompt-sync')({ sigint: true });
+const { selectAdapter } = require('./controllerAdapters');
 
 const TEMPLATES_DIR = path.join(__dirname, '..', 'templates');
 const CALIB_FILE = path.join(TEMPLATES_DIR, 'calibration.json');
@@ -36,25 +19,7 @@ if (!fs.existsSync(TEMPLATES_DIR)) fs.mkdirSync(TEMPLATES_DIR, { recursive: true
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-async function takeScreenshot() {
-  const img = await screenshot({ format: 'png' });
-  return await Jimp.read(img);
-}
-
-async function saveTemplate(name, image) {
-  const out = path.join(TEMPLATES_DIR, name + '.png');
-  await image.writeAsync(out);
-  return out;
-}
-
-async function cropFromScreen(x, y, w, h) {
-  const img = await takeScreenshot();
-  return img.clone().crop(x, y, w, h);
-}
-
-function getMousePos() { const p = robot.getMousePos(); return { x: p.x, y: p.y }; }
-
-async function ocrImage(jimpImage, options = {}) {
+async function ocrImage(jimpImage) {
   const worker = createWorker({ logger: () => {} });
   await worker.load();
   await worker.loadLanguage('eng');
@@ -73,11 +38,9 @@ function parsePrice(text) {
 }
 
 async function matchTemplateOnImage(screenImg, tplImg) {
-  // screenImg and tplImg are Jimp images
   const sw = screenImg.bitmap.width, sh = screenImg.bitmap.height;
   const tw = tplImg.bitmap.width, th = tplImg.bitmap.height;
   let best = null;
-  // coarse sliding window
   for (let y = 0; y <= sh - th; y += Math.max(1, Math.floor(th / 6))) {
     for (let x = 0; x <= sw - tw; x += Math.max(1, Math.floor(tw / 6))) {
       const crop = screenImg.clone().crop(x, y, tw, th).grayscale();
@@ -99,9 +62,13 @@ class OrderFiller extends EventEmitter {
     this._stopRequested = false;
     this._currentIteration = 0;
     this._iterationDelay = 1000;
-    this._fillHotkey = 'f'; // configurable
+    this._fillHotkey = 'f';
     this._maxRetries = 3;
     this._backoffBase = 1000;
+    // select adapter (Termux or Desktop)
+    this.adapter = selectAdapter();
+    this.env = this.adapter.constructor && this.adapter.constructor.name ? this.adapter.constructor.name : 'Adapter';
+    this._log('info', `Using adapter: ${this.env}`);
   }
 
   _log(level, msg) { this.emit('log', level, msg); }
@@ -111,36 +78,50 @@ class OrderFiller extends EventEmitter {
   async calibrateInteractively() {
     this._log('info', 'Starting interactive calibration');
     prompt('Open the game and press Enter when ready to capture the Sort button. Hover over the Sort icon and press Enter.');
-    const sortPos = getMousePos();
+    const sortPos = this._getMousePosFallback();
     prompt('Open Orders screen. Hover over TOP-LEFT of orders list and press Enter.');
-    const tl = getMousePos();
+    const tl = this._getMousePosFallback();
     prompt('Now hover over BOTTOM-RIGHT of orders list and press Enter.');
-    const br = getMousePos();
+    const br = this._getMousePosFallback();
     const ordersBox = { left: Math.min(tl.x, br.x), top: Math.min(tl.y, br.y), width: Math.abs(br.x - tl.x), height: Math.abs(br.y - tl.y) };
 
     prompt('Show a bone order and hover bone icon then press Enter');
-    const b = getMousePos();
-    const boneImg = await cropFromScreen(b.x - 24, b.y - 24, 48, 48);
-    await saveTemplate('bone_icon', boneImg);
+    const b = this._getMousePosFallback();
+    const boneImg = await this.adapter.screenshot();
+    const boneCrop = boneImg.clone().crop(b.x - 24, b.y - 24, 48, 48);
+    await boneCrop.writeAsync(path.join(TEMPLATES_DIR, 'bone_icon.png'));
 
     prompt('Hover bonemeal/bone block icon then Enter');
-    const e = getMousePos();
-    const exImg = await cropFromScreen(e.x - 24, e.y - 24, 48, 48);
-    await saveTemplate('exclude_icon', exImg);
+    const e = this._getMousePosFallback();
+    const exImg = await this.adapter.screenshot();
+    const exCrop = exImg.clone().crop(e.x - 24, e.y - 24, 48, 48);
+    await exCrop.writeAsync(path.join(TEMPLATES_DIR, 'exclude_icon.png'));
 
     prompt('Open buy chest UI and hover 36-stack then Enter');
-    const s = getMousePos();
-    const stackImg = await cropFromScreen(s.x - 30, s.y - 12, 60, 24);
-    await saveTemplate('stack_36', stackImg);
+    const s = this._getMousePosFallback();
+    const sImg = await this.adapter.screenshot();
+    const sCrop = sImg.clone().crop(s.x - 30, s.y - 12, 60, 24);
+    await sCrop.writeAsync(path.join(TEMPLATES_DIR, 'stack_36.png'));
 
     prompt('Show confirm dialog with green pane and hover it then Enter');
-    const g = getMousePos();
-    const gImg = await cropFromScreen(g.x - 20, g.y - 20, 40, 40);
-    await saveTemplate('confirm_green', gImg);
+    const g = this._getMousePosFallback();
+    const gImg = await this.adapter.screenshot();
+    const gCrop = gImg.clone().crop(g.x - 20, g.y - 20, 40, 40);
+    await gCrop.writeAsync(path.join(TEMPLATES_DIR, 'confirm_green.png'));
 
     const calib = { sort_center: sortPos, orders_box: ordersBox };
     fs.writeFileSync(CALIB_FILE, JSON.stringify(calib, null, 2));
     this._log('info', 'Calibration saved');
+  }
+
+  _getMousePosFallback() {
+    // Adapter may not provide mouse position; prompt user to input coords
+    try {
+      if (this.adapter && this.adapter.getMousePos) return this.adapter.getMousePos();
+    } catch (e) {}
+    const input = prompt('Enter coordinates as x,y (e.g. 300,200): ');
+    const parts = (input || '').split(',').map(s => parseInt(s.trim(), 10));
+    return { x: parts[0] || 0, y: parts[1] || 0 };
   }
 
   async _loadTemplate(name) {
@@ -153,20 +134,19 @@ class OrderFiller extends EventEmitter {
     try {
       const boneTpl = await this._loadTemplate('bone_icon');
       if (!boneTpl) { this._log('error', 'Missing bone template'); return false; }
-      const screen = await takeScreenshot();
+      const screen = await this.adapter.screenshot();
       const match = await matchTemplateOnImage(screen, boneTpl);
       if (!match || match.score < 0.8) { this._log('warn', 'Bone icon not found'); return false; }
       await this._clickCenter(match);
       await sleep(300);
       const stackTpl = await this._loadTemplate('stack_36');
       if (!stackTpl) { this._log('error', 'Missing stack_36 template'); return false; }
-      // wait for UI
       for (let i = 0; i < 6; i++) {
-        const sScreen = await takeScreenshot();
+        const sScreen = await this.adapter.screenshot();
         const sMatch = await matchTemplateOnImage(sScreen, stackTpl);
         if (sMatch && sMatch.score >= 0.8) {
           await this._clickCenter(sMatch);
-          robot.keyTap('enter');
+          await this._pressEnter();
           this._log('info', 'Bought 36-stack chest');
           return true;
         }
@@ -178,7 +158,7 @@ class OrderFiller extends EventEmitter {
   }
 
   async _clickCenter(match) { await this._clickAt(match.x + Math.floor(match.w / 2), match.y + Math.floor(match.h / 2)); }
-  async _clickAt(x, y) { robot.moveMouseSmooth(x, y); robot.mouseClick(); await sleep(120); }
+  async _clickAt(x, y) { try { await this.adapter.tap(x, y); await sleep(120); } catch (e) { this._log('error', '_clickAt failed: ' + e.message); } }
 
   async clickSortButton() {
     if (!fs.existsSync(CALIB_FILE)) { this._log('error', 'Calibration missing'); return false; }
@@ -193,8 +173,7 @@ class OrderFiller extends EventEmitter {
     if (!fs.existsSync(CALIB_FILE)) { this._log('error', 'Calibration missing'); return null; }
     const calib = JSON.parse(fs.readFileSync(CALIB_FILE));
     const box = calib.orders_box;
-    const screen = await takeScreenshot();
-    // split into rows
+    const screen = await this.adapter.screenshot();
     const rows = 6;
     const rowHeight = Math.floor(box.height / rows);
     let best = null;
@@ -204,7 +183,7 @@ class OrderFiller extends EventEmitter {
       const priceImg = screen.clone().crop(box.left + Math.floor(0.65 * box.width), rTop + Math.floor(0.1 * rowHeight), Math.floor(0.25 * box.width), Math.floor(0.6 * rowHeight));
       const [nameText, priceText] = await Promise.all([ocrImage(nameImg), ocrImage(priceImg)]);
       const priceNum = parsePrice(priceText);
-      const lower = nameText.toLowerCase();
+      const lower = (nameText || '').toLowerCase();
       if (lower.includes('bone block') || lower.includes('bonemeal')) continue;
       if (lower.includes('bone') && priceNum) {
         if (!best || priceNum > best.price) best = { row: i, name: nameText, price: priceNum, click: { x: box.left + Math.floor(0.2 * box.width), y: rTop + Math.floor(0.35 * rowHeight) } };
@@ -218,11 +197,12 @@ class OrderFiller extends EventEmitter {
     if (!best) { this._log('warn', 'No order to fill'); return false; }
     await this._clickAt(best.click.x, best.click.y);
     await sleep(300);
-    robot.keyTap(this._fillHotkey);
+    // press fill hotkey
+    await this._pressKey(this._fillHotkey);
     await sleep(600);
     const ctpl = await this._loadTemplate('confirm_green');
     if (!ctpl) { this._log('error', 'Missing confirm template'); return false; }
-    const screen = await takeScreenshot();
+    const screen = await this.adapter.screenshot();
     const m = await matchTemplateOnImage(screen, ctpl);
     if (m && m.score >= 0.8) { await this._clickCenter(m); this._log('info', 'Confirmed fill'); return true; }
     this._log('warn', 'Confirm pad not found');
@@ -230,34 +210,33 @@ class OrderFiller extends EventEmitter {
   }
 
   async dropInventory() {
-    // This is an environment/game-specific action. Prototype: press a hotkey sequence to drop all (user must configure)
-    // WARNING: do not send logs or sensitive data into game chat
-    robot.keyTap('g', ['control']); // placeholder - configure as needed
-    this._log('info', 'Drop inventory triggered (placeholder hotkey Ctrl+G). Update method to actual drop actions.');
+    // prototype: send a placeholder keyevent (update per your game)
+    try {
+      // if Termux adapter, use keyevent 82 (menu) or customized
+      if (this.env === 'TermuxAdapter') await this.adapter.keyevent(82);
+      else await this._pressKey('g');
+      this._log('info', 'Drop inventory triggered (placeholder)');
+    } catch (e) { this._log('error', 'dropInventory failed: ' + e.message); }
   }
 
   async trashFill() {
-    // Opens GUI and clicks fill button, then ESC
-    // Implementation depends on UI. We'll try to detect 'confirm_green' and press fill hotkey
     this._log('info', 'Attempting /trash auto-fill');
-    // Assume the relevant GUI is open. Press fill
-    robot.keyTap(this._fillHotkey);
+    await this._pressKey(this._fillHotkey);
     await sleep(500);
     // press ESC
-    robot.keyTap('escape');
+    if (this.env === 'TermuxAdapter') await this.adapter.keyevent(4); // back button
+    else await this._pressKey('escape');
     this._log('info', '/trash auto-fill done');
   }
 
   async scanInventory() {
-    // Inventory scanning is game-specific; prototype: capture a region (user must calibrate inventory box)
-    // If calibration provides inventory box it could be used; for now, ask user to hover top-left and bottom-right
     this._log('info', 'Starting interactive inventory scan calibration (will ask for two points)');
     prompt('Open your inventory UI and hover TOP-LEFT of inventory area then Enter.');
-    const tl = getMousePos();
+    const tl = this._getMousePosFallback();
     prompt('Now hover BOTTOM-RIGHT of inventory area then Enter.');
-    const br = getMousePos();
+    const br = this._getMousePosFallback();
     const box = { left: Math.min(tl.x, br.x), top: Math.min(tl.y, br.y), width: Math.abs(br.x - tl.x), height: Math.abs(br.y - tl.y) };
-    const screen = await takeScreenshot();
+    const screen = await this.adapter.screenshot();
     const slotW = Math.floor(box.width / 9);
     const slotH = Math.floor(box.height / 4);
     const items = [];
@@ -278,18 +257,20 @@ class OrderFiller extends EventEmitter {
 
   async sendChat(message) {
     if (!message || typeof message !== 'string') return;
-    // Do NOT include any logs — message must be direct user input
-    // Focus game window manually before calling this function
-    for (const ch of message) { robot.typeStringDelayed(ch, 20); }
-    robot.keyTap('enter');
-    this._log('info', 'Sent chat message (user-provided)');
+    // Confirm user intends to send this exact message
+    this._log('info', 'Sending chat message (user-provided)');
+    try {
+      await this.adapter.key(message);
+      // press enter
+      if (this.env === 'TermuxAdapter') await this.adapter.keyevent(66); // KEYCODE_ENTER
+      else await this.adapter.keyevent('enter');
+      this._log('info', 'Chat sent');
+    } catch (e) { this._log('error', 'sendChat failed: ' + e.message); }
   }
 
   async _runOnce() {
     try {
-      // 1. Buy bones
       const bought = await this.buyBonesStack36();
-      // 2. Open orders and sort
       await this.clickSortButton();
       await sleep(600);
       const best = await this.scanOrdersForBestBone();
@@ -300,7 +281,7 @@ class OrderFiller extends EventEmitter {
 
   async runLoop(iterations = 0) {
     if (this.running) return;
-    this.running = true; this._stopRequested = false; this._statusEmit('running');
+    this.running = true; this._stopRequested = false; this._status('running');
     this._log('info', 'Starting main loop');
     let i = 0;
     while (!this._stopRequested && (iterations === 0 || i < iterations)) {
@@ -325,26 +306,33 @@ class OrderFiller extends EventEmitter {
       i++;
       await sleep(this._iterationDelay);
     }
-    this.running = false; this._statusEmit('idle');
+    this.running = false; this._status('idle');
     this._log('info', 'Main loop stopped');
   }
 
-  pause() { this.paused = true; this._statusEmit('paused'); this._log('info', 'Paused'); }
-  resume() { this.paused = false; this._statusEmit('running'); this._log('info', 'Resumed'); }
+  pause() { this.paused = true; this._status('paused'); this._log('info', 'Paused'); }
+  resume() { this.paused = false; this._status('running'); this._log('info', 'Resumed'); }
   stop() { this._stopRequested = true; }
 
-  _statusEmit(s) { this.emit('status', s); }
+  async _pressKey(key) {
+    try {
+      if (this.env === 'TermuxAdapter') {
+        // map simple keys to keyevent codes if possible
+        if (typeof key === 'number' || /^[0-9]+$/.test(String(key))) return await this.adapter.keyevent(key);
+        const k = String(key).toLowerCase();
+        if (k === 'escape') return await this.adapter.keyevent(4);
+        if (k === 'enter') return await this.adapter.keyevent(66);
+        // fallback: input text
+        return await this.adapter.key(key);
+      } else {
+        // desktop
+        if (typeof key === 'number') return await this.adapter.keyevent(String(key));
+        return await this.adapter.keyevent(key);
+      }
+    } catch (e) { this._log('error', `_pressKey failed: ${e.message}`); }
+  }
+
+  async _pressEnter() { return this._pressKey('enter'); }
 }
 
 module.exports = { OrderFiller };
-
-// Backwards-compatible CLI
-if (require.main === module) {
-  (async () => {
-    const of = new OrderFiller();
-    const argv = process.argv.slice(2);
-    if (argv.includes('--calibrate')) { await of.calibrateInteractively(); process.exit(0); }
-    if (argv.includes('--run')) { const idx = argv.indexOf('--iterations'); const it = idx !== -1 ? parseInt(argv[idx + 1], 10) || 10 : 10; of.runLoop(it); }
-    else console.log('OrderFiller module. Use --calibrate or --run.');
-  })();
-}
