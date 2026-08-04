@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Bot Control UI</title>
+  <style>
+    body { font-family: system-ui, Arial; margin: 0; display:flex; height:100vh; }
+    #left { width: 420px; background:#111; color:#eee; padding:12px; box-sizing:border-box; display:flex; flex-direction:column }
+    #log { flex:1; background:#000; color:#0f0; padding:8px; font-family: monospace; font-size:12px; overflow:auto; border-radius:4px }
+    button { margin:4px 0; padding:8px; width:100%; }
+    #cmd { display:flex; margin-top:8px }
+    #cmd input { flex:1; padding:8px }
+    #cmd button { padding:8px }
+    #right { flex:1; padding:12px; box-sizing:border-box }
+    #inventory { background:#f7f7f7; border-radius:6px; padding:8px; height:300px; overflow:auto }
+    .serverLog { color:#ffb86b }
+    .userLog { color:#9be4ff }
+  </style>
+</head>
+<body>
+  <div id="left">
+    <h3>Bot Control</h3>
+    <div>
+      <button id="start">Start</button>
+      <button id="pause">Pause</button>
+      <button id="resume">Resume</button>
+      <button id="stop">Stop</button>
+      <button id="trash">/trash</button>
+      <button id="drop">Drop Inv</button>
+      <button id="scan">Scan Inventory</button>
+    </div>
+    <div id="log"></div>
+    <div id="cmd">
+      <input id="cmdInput" placeholder="/trash or /scan or /msg Hello" />
+      <button id="sendCmd">Send</button>
+    </div>
+  </div>
+  <div id="right">
+    <h3>Inventory</h3>
+    <div id="inventory">No inventory scanned yet.</div>
+    <h3>Send Chat</h3>
+    <div>
+      <input id="chatInput" placeholder="Type chat message here" style="width:80%" />
+      <button id="sendChat">Send</button>
+    </div>
+    <h3>Server Logs</h3>
+    <div id="serverLogs" style="height:200px; overflow:auto; background:#111; color:#ffb86b; padding:8px; border-radius:6px">No server logs yet.</div>
+  </div>
+<script src="/socket.io/socket.io.js"></script>
+<script src="/client.js"></script>
+</body>
+</html>
